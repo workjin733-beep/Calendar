@@ -21,7 +21,7 @@ nav{display:flex;align-items:center;gap:6px;margin-bottom:6px}
 #menu{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
 #menu select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px}
 #msg{flex-basis:100%;color:var(--mut)}
-.grid{display:grid;flex:1;min-height:0;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.grid{touch-action:pan-y;display:grid;flex:1;min-height:0;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line)}
 .dow,.cell{border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
 .dow{background:var(--card);text-align:center;font-size:12px;padding:3px;font-weight:600}
 .cell{min-height:0;padding:3px;font-size:12px;overflow:hidden;cursor:pointer}
@@ -64,7 +64,7 @@ nav{display:flex;align-items:center;gap:6px;margin-bottom:6px}
   <button id="exp">ICS書き出し</button>
   <button id="print">印刷</button>
   <button id="clear" class="dng">全消去</button>
-  <div id="msg">日付のマスをタップで予定追加、予定をタップで編集できます。変更はこの端末のブラウザに自動保存されます。</div>
+  <div id="msg">日付を1回タップで予定追加、2回タップで当日の一覧表示。左右スライドで月を移動できます。予定をタップで編集します。</div>
 </div>
 <div class="grid" id="grid"></div>
 
@@ -159,6 +159,25 @@ function eventDays(e){
   return days;
 }
 
+let cellTapTimer = null, swipeStart = null, suppressGridClickUntil = 0;
+function changeMonth(delta){ cur = new Date(cur.getFullYear(), cur.getMonth()+delta, 1); render(); }
+function openDayList(dateStr){
+  const day = new Date(dateStr + 'T00:00:00');
+  const dayEvents = events.filter(e => eventDays(e).includes(dateStr)).sort((a,b)=>a.start-b.start);
+  const box = $('box'); box.innerHTML = '';
+  const h = document.createElement('h2'); h.textContent = dateStr.replace(/-/g,'/') + ' の予定'; box.appendChild(h);
+  if(!dayEvents.length){ const p=document.createElement('p'); p.textContent='この日の予定はありません。'; box.appendChild(p); }
+  dayEvents.forEach(e => {
+    const b=document.createElement('button'); b.type='button'; b.className='day-event'; b.style.display='block'; b.style.width='100%'; b.style.textAlign='left'; b.style.marginTop='7px'; b.style.borderLeft='4px solid '+(/^#[0-9a-fA-F]{6}$/.test(e.color||'')?e.color:'var(--acc)');
+    const time=e.allDay?'終日':tm(e.start)+'〜'+tm(e.end);
+    b.textContent=time+'　'+(e.title||'(無題)')+(e.loc?' / '+e.loc:'');
+    b.onclick=()=>openForm(e); box.appendChild(b);
+  });
+  const acts=document.createElement('div'); acts.className='acts';
+  const add=document.createElement('button'); add.className='pri'; add.textContent='この日に予定を追加'; add.onclick=()=>openForm(null,dateStr);
+  const close=document.createElement('button'); close.textContent='閉じる'; close.onclick=closeForm;
+  acts.append(add,close); box.appendChild(acts); $('modal').hidden=false;
+}
 function render(){
   const y = cur.getFullYear(), m = cur.getMonth();
   $('title').textContent = y + '年' + (m+1) + '月';
@@ -176,7 +195,12 @@ function render(){
     const d = new Date(start); d.setDate(start.getDate()+i);
     const c = document.createElement('div'), k = key(d);
     c.className = 'cell' + (d.getMonth()!==m?' out':'') + (k===tk?' today':'');
-    c.onclick = () => openForm(null, k);
+    c.onclick = () => {
+      if(Date.now() < suppressGridClickUntil) return;
+      if(cellTapTimer) clearTimeout(cellTapTimer);
+      cellTapTimer = setTimeout(() => { cellTapTimer=null; openForm(null,k); }, 300);
+    };
+    c.ondblclick = ev => { ev.preventDefault(); if(cellTapTimer){clearTimeout(cellTapTimer);cellTapTimer=null;} openDayList(k); };
     const n = document.createElement('div'); n.className = 'num' + (d.getDay()===0?' sun':d.getDay()===6?' sat':''); n.textContent = d.getDate(); c.appendChild(n);
     (map[k]||[]).sort((a,b)=>a.start-b.start).forEach(e => {
       const b = document.createElement('button'); b.className = 'ev';
@@ -299,8 +323,21 @@ $('file').onchange = async e => {
   try { const t = await Promise.all(a.map(f => f.text())); load(t, a.map(f=>cleanText(f.name,120)).join(', ')); }
   catch(err){ $('msg').textContent = '読み込みに失敗しました。ICS形式とファイル内容を確認してください'; }
 };
-$('prev').onclick = () => { cur = new Date(cur.getFullYear(), cur.getMonth()-1, 1); render(); };
-$('next').onclick = () => { cur = new Date(cur.getFullYear(), cur.getMonth()+1, 1); render(); };
+$('prev').onclick = () => changeMonth(-1);
+$('next').onclick = () => changeMonth(1);
+$('grid').addEventListener('pointerdown', e => {
+  if(e.pointerType !== 'touch' || e.target.closest('button')) { swipeStart=null; return; }
+  swipeStart={x:e.clientX,y:e.clientY};
+});
+$('grid').addEventListener('pointerup', e => {
+  if(!swipeStart) return;
+  const dx=e.clientX-swipeStart.x, dy=e.clientY-swipeStart.y; swipeStart=null;
+  if(Math.abs(dx)>55 && Math.abs(dx)>Math.abs(dy)*1.25){
+    if(cellTapTimer){clearTimeout(cellTapTimer);cellTapTimer=null;}
+    suppressGridClickUntil=Date.now()+450; changeMonth(dx<0?1:-1);
+  }
+});
+$('grid').addEventListener('pointercancel',()=>{swipeStart=null;});
 $('today').onclick = () => { const n = new Date(); cur = new Date(n.getFullYear(), n.getMonth(), 1); render(); };
 $('mbtn').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 $('mode').onchange = render; $('len').onchange = render;
